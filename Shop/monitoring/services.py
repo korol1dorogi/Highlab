@@ -97,6 +97,14 @@ def _clean(item):
     }
 
 
+def _enqueue_report_alert(report_id):
+    try:
+        from .tasks import send_report_alert
+        send_report_alert.delay(report_id)
+    except Exception:
+        logger.exception('Не удалось поставить уведомление по отчёту #%s в очередь', report_id)
+
+
 def ingest(host, payload, ip=None):
     """Сохраняет отчёты из запроса сервера.
 
@@ -155,9 +163,8 @@ def ingest(host, payload, ip=None):
         host.save(update_fields=['hostname', 'os_info', 'agent_version', 'last_seen_at', 'last_ip'])
 
         if alerts and getattr(settings, 'MONITORING_INSTANT_ALERTS', True):
-            from .tasks import send_report_alert
             for pk in alerts:
-                transaction.on_commit(lambda pk=pk: send_report_alert.delay(pk))
+                transaction.on_commit(lambda pk=pk: _enqueue_report_alert(pk))
 
     return saved, errors
 

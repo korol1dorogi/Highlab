@@ -3,7 +3,7 @@ from datetime import timedelta
 from unittest import mock
 
 from django.contrib.auth.models import User
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
@@ -88,6 +88,30 @@ class ApiTests(TestCase):
             with self.captureOnCommitCallbacks(execute=True):
                 self.post({'job': 'MSSQL', 'status': 'ok'})
             self.assertEqual(delay.call_count, 2)
+
+
+@override_settings(TELEGRAM_BOT_TOKEN='', MONITORING_INSTANT_ALERTS=True, SECURE_SSL_REDIRECT=False)
+class AlertDeliveryTests(TransactionTestCase):
+    def test_broker_failure_does_not_reject_saved_reports(self):
+        company = MonitoredCompany.objects.create(name='ООО Ромашка')
+        host = MonitoredHost.objects.create(company=company, name='SRV-1C')
+        payload = {'reports': [
+            {'job': 'MSSQL', 'status': 'error'},
+            {'job': 'PostgreSQL', 'status': 'error'},
+        ]}
+
+        with mock.patch('monitoring.tasks.send_report_alert.delay',
+                        side_effect=[RuntimeError('broker unavailable'), None]) as delay:
+            with self.assertLogs('monitoring.services', level='ERROR') as logs:
+                resp = self.client.post(API, data=json.dumps(payload), content_type='application/json',
+                                        HTTP_AUTHORIZATION=f'Bearer {host.token}')
+
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.json(), {'ok': True, 'accepted': 2, 'errors': []})
+        self.assertEqual(Report.objects.filter(status=Status.ERROR).count(), 2)
+        self.assertEqual(Job.objects.filter(host=host, last_status=Status.ERROR).count(), 2)
+        self.assertEqual(delay.call_count, 2)
+        self.assertIn('broker unavailable', logs.output[0])
 
 
 @override_settings(SECURE_SSL_REDIRECT=False, MONITORING_GRACE_HOURS=2)
